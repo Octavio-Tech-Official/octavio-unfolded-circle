@@ -1,0 +1,68 @@
+{
+  "driver_id": "octavio",
+  "version": "0.1.0",
+  "min_core_api": "0.20.0",
+  "name": {
+    "en": "Octavio",
+    "fr": "Octavio"
+  },
+  "icon": "uc:integration",
+  "description": {
+    "en": "Control Octavio Bridge and StreamG2 over the local network: power, volume, input, presets, playback and sound settings.",
+    "fr": "Pilotez Octavio Bridge et StreamG2 sur le réseau local : marche, volume, entrée, presets, lecture et réglages sonores."
+  },
+  "port": 9090,
+  "developer": {
+    "name": "Octavio",
+    "url": "https://github.com/dmckminard/octavio-unfolded-circle"
+  },
+  "home_page": "https://github.com/dmckminard/octavio-unfolded-circle",
+  "setup_data_schema": {
+    "title": {
+      "en": "Octavio",
+      "fr": "Octavio"
+    },
+    "settings": [
+      {
+        "id": "info",
+        "label": {
+          "en": "Setup",
+          "fr": "Configuration"
+        },
+        "field": {
+          "label": {
+            "value": {
+              "en": "Leave the address empty to search the network for your Octavio Bridge or StreamG2.",
+              "fr": "Laissez l'adresse vide pour rechercher votre Octavio Bridge ou StreamG2 sur le réseau."
+            }
+          }
+        }
+      },
+      {
+        "id": "address",
+        "label": {
+          "en": "IP address (optional)",
+          "fr": "Adresse IP (facultatif)"
+        },
+        "field": {
+          "text": {
+            "value": ""
+          }
+        }
+      },
+      {
+        "id": "token",
+        "label": {
+          "en": "Token (only if the installer enabled one)",
+          "fr": "Jeton (seulement si l'installateur en a activé un)"
+        },
+        "field": {
+          "text": {
+            "value": ""
+          }
+        }
+      }
+    ]
+  },
+  "release_date": "2026-12-18"
+}
