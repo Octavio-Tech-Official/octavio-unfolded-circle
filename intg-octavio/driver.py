@@ -37,13 +37,42 @@ devices: dict[str, OctavioDevice] = {}
 CONFIG_FILE = "octavio_devices.json"
 
 PRESET_IDS = ("1", "2", "3")
+PRESET_CUSTOM = "custom"
 STREAM = "stream"
-STREAM_NAME = "Streaming"
 SWITCHES = {
     "spatial": {"en": "Spatial mode", "fr": "Mode spatial"},
     "night": {"en": "Night mode", "fr": "Mode nuit"},
     "loudness": {"en": "Loudness", "fr": "Loudness"},
-    "room_eq": {"en": "Room calibration", "fr": "Calibration de la pièce"},
+    "room_eq": {"en": "Room calibration", "fr": "Calibration acoustique"},
+}
+# Source lists and sound modes are plain strings for the Remote: they follow the
+# language set on the Remote (read at each connection), English otherwise.
+language = "en"
+MODIFIED_LABELS = {
+    "de": "Geänderte Einstellungen",
+    "en": "Modified settings",
+    "es": "Ajustes modificados",
+    "fr": "Réglages modifiés",
+    "it": "Impostazioni modificate",
+    "nl": "Gewijzigde instellingen",
+    "pl": "Zmienione ustawienia",
+    "pt": "Definições alteradas",
+}
+SOURCE_LABELS = {
+    "spdif": {
+        "de": "Optisch",
+        "en": "Optical",
+        "es": "Óptica",
+        "fr": "Optique",
+        "it": "Ottica",
+        "nl": "Optisch",
+        "pl": "Optyczne",
+        "pt": "Óptica",
+    },
+    "aux1": {"en": "RCA 1"},
+    "aux2": {"en": "RCA 2"},
+    "usbc": {"en": "USB-C"},
+    STREAM: {"en": "Streaming"},
 }
 # Free commands for the remote's physical buttons (media player "simple commands").
 SIMPLE_COMMANDS = {
@@ -58,6 +87,28 @@ SIMPLE_COMMANDS = {
 
 def _named(dev: DeviceConfig, label: dict[str, str]) -> dict[str, str]:
     return {lang: f"{dev.name} {text}" for lang, text in label.items()}
+
+
+def _tr(labels: dict[str, str]) -> str:
+    return labels.get(language, labels["en"])
+
+
+def source_names(dev: OctavioDevice) -> dict[str, str]:
+    """Input names by id, in the Remote's language; unknown ids keep the device name."""
+    return {
+        source_id: _tr(SOURCE_LABELS[source_id]) if source_id in SOURCE_LABELS else name
+        for source_id, name in dev.source_names().items()
+    }
+
+
+def preset_choice(dev: OctavioDevice) -> tuple[list[str], str]:
+    """Preset names, plus "modified settings" while no stored preset is active."""
+    names = [dev.preset_name(p) for p in PRESET_IDS]
+    preset = dev.state.get("preset")
+    if preset == PRESET_CUSTOM:
+        names.append(_tr(MODIFIED_LABELS))
+        return names, names[-1]
+    return names, dev.preset_name(preset) if preset in PRESET_IDS else ""
 
 
 # --- Persistence -------------------------------------------------------------
@@ -115,14 +166,14 @@ def player_attributes(dev: OctavioDevice) -> dict[str, Any]:
         MA.MEDIA_IMAGE_URL: s.get("media_artwork") or "",
     }
     if dev.has_key("source"):
-        sources = dev.source_names()
+        sources = source_names(dev)
         source = s.get("source")
         attrs[MA.SOURCE_LIST] = list(sources.values())
-        attrs[MA.SOURCE] = STREAM_NAME if source == STREAM else sources.get(source, "")
+        attrs[MA.SOURCE] = (
+            _tr(SOURCE_LABELS[STREAM]) if source == STREAM else sources.get(source, "")
+        )
     if dev.has_key("preset"):
-        attrs[MA.SOUND_MODE_LIST] = [dev.preset_name(p) for p in PRESET_IDS]
-        preset = s.get("preset")
-        attrs[MA.SOUND_MODE] = dev.preset_name(preset) if preset in PRESET_IDS else ""
+        attrs[MA.SOUND_MODE_LIST], attrs[MA.SOUND_MODE] = preset_choice(dev)
     return attrs
 
 
@@ -134,11 +185,11 @@ def switch_attributes(dev: OctavioDevice, key: str) -> dict[str, Any]:
 
 
 def preset_select_attributes(dev: OctavioDevice) -> dict[str, Any]:
-    preset = dev.state.get("preset")
+    options, current = preset_choice(dev)
     return {
         select.Attributes.STATE: select.States.ON if dev.connected else select.States.UNAVAILABLE,
-        select.Attributes.OPTIONS: [dev.preset_name(p) for p in PRESET_IDS],
-        select.Attributes.CURRENT_OPTION: dev.preset_name(preset) if preset in PRESET_IDS else "",
+        select.Attributes.OPTIONS: options,
+        select.Attributes.CURRENT_OPTION: current,
     }
 
 
@@ -193,15 +244,34 @@ def build_entities(dev: OctavioDevice) -> list[ucapi.Entity]:
             cmd_handler=select_command,
         )
     )
-    for preset in PRESET_IDS:
-        entities.append(
-            button.Button(
-                f"{cfg.identifier}.preset_{preset}",
-                f"{cfg.name} {dev.preset_name(preset)}",
-                cmd_handler=button_command,
-            )
-        )
+    entities += [preset_button(dev, preset) for preset in PRESET_IDS]
     return entities
+
+
+def preset_button(dev: OctavioDevice, preset: str) -> button.Button:
+    return button.Button(
+        f"{dev.config.identifier}.preset_{preset}",
+        f"{dev.config.name} {dev.preset_name(preset)}",
+        cmd_handler=button_command,
+    )
+
+
+def on_device_info(dev: OctavioDevice) -> None:
+    """Info read again from the device: rename the preset buttons if names changed."""
+    cfg = dev.config
+    if not dev.has_key("preset"):
+        return
+    names = {p: dev.preset_name(p) for p in PRESET_IDS}
+    if names == cfg.preset_names:
+        return
+    cfg.preset_names = names
+    if devices.get(cfg.identifier) is dev:
+        save_configs()
+    for preset in PRESET_IDS:
+        entity = preset_button(dev, preset)
+        if api.available_entities.contains(entity.id):
+            # Also updates the configured entity and notifies the Remote (API >= 0.18).
+            api.available_entities.update(entity)
 
 
 def on_device_change(dev: OctavioDevice) -> None:
@@ -263,8 +333,9 @@ async def player_command(
     if cmd_id == MC.VOLUME and "volume" in params:
         return await _send(dev, "volume", int(params["volume"]))
     if cmd_id == MC.SELECT_SOURCE:
-        for source_id, name in dev.source_names().items():
-            if name == params.get("source"):
+        wanted = params.get("source")
+        for source_id, name in source_names(dev).items():
+            if wanted in (name, source_id, dev.source_names().get(source_id)):
                 return await _send(dev, "source", source_id)
         return ucapi.StatusCodes.BAD_REQUEST
     if cmd_id == MC.SELECT_SOUND_MODE:
@@ -276,6 +347,8 @@ async def _select_preset(dev: OctavioDevice, name: Any) -> ucapi.StatusCodes:
     for preset in PRESET_IDS:
         if dev.preset_name(preset) == name:
             return await _send(dev, "preset", preset)
+    if name == _tr(MODIFIED_LABELS):  # already the current state, nothing to load
+        return ucapi.StatusCodes.OK
     return ucapi.StatusCodes.BAD_REQUEST
 
 
@@ -329,9 +402,11 @@ def add_device(cfg: DeviceConfig, info: dict[str, Any] | None = None) -> Octavio
     old = devices.pop(cfg.identifier, None)
     if old:
         loop.create_task(old.stop())
-    dev = OctavioDevice(cfg, on_device_change)
+    dev = OctavioDevice(cfg, on_device_change, on_device_info)
     if info:
         dev.info = info  # preset names for the button labels
+        if dev.has_key("preset"):
+            cfg.preset_names = {p: dev.preset_name(p) for p in PRESET_IDS}
     devices[cfg.identifier] = dev
     for entity in build_entities(dev):
         api.available_entities.remove(entity.id)
@@ -367,7 +442,7 @@ async def setup_device(host: str, token: str) -> ucapi.SetupAction:
 
 # --- Setup flow --------------------------------------------------------------
 
-TEXT_TOKEN = {"en": "Token (only if the installer enabled one)", "fr": "Jeton (seulement si l'installateur en a activé un)"}
+TEXT_TOKEN = {"en": "Password (only if the installer enabled one)", "fr": "Mot de passe (seulement si l'installateur en a activé un)"}
 
 
 async def setup_handler(msg: ucapi.SetupDriver) -> ucapi.SetupAction:
@@ -406,8 +481,29 @@ async def setup_handler(msg: ucapi.SetupDriver) -> ucapi.SetupAction:
 
 
 @api.listens_to(ucapi.Events.CONNECT)
-async def on_connect() -> None:
+async def on_connect(websocket: Any = None) -> None:
     await api.set_device_state(ucapi.DeviceStates.CONNECTED)
+    if websocket is not None:
+        await read_language(websocket)
+
+
+async def read_language(websocket: Any) -> None:
+    """Language set on the Remote, for the source list and sound modes."""
+    global language
+    try:
+        cfg = await api.get_localization_cfg(websocket)
+    except (TimeoutError, ConnectionError) as err:  # older Remote firmware
+        _LOG.debug("Localization not available: %s", err)
+        return
+    code = (cfg or {}).get("language_code")
+    if not isinstance(code, str) or not code:
+        return
+    code = code.replace("-", "_").split("_")[0].lower()
+    if code != language:
+        _LOG.info("Remote language: %s", code)
+        language = code
+        for dev in devices.values():
+            on_device_change(dev)
 
 
 @api.listens_to(ucapi.Events.SUBSCRIBE_ENTITIES)

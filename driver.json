@@ -53,8 +53,8 @@
       {
         "id": "token",
         "label": {
-          "en": "Token (only if the installer enabled one)",
-          "fr": "Jeton (seulement si l'installateur en a activé un)"
+          "en": "Password (only if the installer enabled one)",
+          "fr": "Mot de passe (seulement si l'installateur en a activé un)"
         },
         "field": {
           "text": {

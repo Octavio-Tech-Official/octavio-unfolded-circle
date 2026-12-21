@@ -28,7 +28,7 @@ buttons: `PRESET_1`, `PRESET_2`, `PRESET_3`, `SPATIAL_TOGGLE`,
 2. In the Remote web configurator: **Integrations → Add new → Install custom**,
    then choose the file.
 3. Start the setup. Leave the address empty to search the network, or enter
-   the product's IP address. A token is only needed if the installer enabled
+   the product's IP address. A password is only needed if the installer enabled
    one on the product.
 
 ## Development

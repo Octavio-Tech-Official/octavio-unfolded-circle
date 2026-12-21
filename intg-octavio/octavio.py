@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
@@ -22,6 +22,7 @@ SERVICE_TYPE = "_octavio-ctrl._tcp.local."
 MODELS = {"bridge": "Bridge", "streamg2": "StreamG2"}
 TIMEOUT = aiohttp.ClientTimeout(total=30)
 RETRY_MAX = 60
+INFO_REFRESH = 60  # seconds; names can change in the app without any event
 
 
 class OctavioError(Exception):
@@ -38,6 +39,8 @@ class DeviceConfig:
     port: int = DEFAULT_PORT
     token: str = ""
     model: str = "bridge"
+    # Last preset names read, so the buttons keep them across driver restarts.
+    preset_names: dict[str, str] = field(default_factory=dict)
 
 
 class OctavioDevice:
@@ -47,14 +50,17 @@ class OctavioDevice:
         self,
         config: DeviceConfig,
         on_change: Callable[[OctavioDevice], None],
+        on_info: Callable[[OctavioDevice], None] | None = None,
     ) -> None:
         self.config = config
         self.state: dict[str, Any] = {}
         self.info: dict[str, Any] = {}
         self.connected = False
         self._on_change = on_change
+        self._on_info = on_info
         self._session: aiohttp.ClientSession | None = None
         self._task: asyncio.Task | None = None
+        self._info_task: asyncio.Task | None = None
 
     @property
     def _base(self) -> str:
@@ -68,7 +74,9 @@ class OctavioDevice:
         return any(k.get("key") == key for k in self.info.get("keys", []))
 
     def preset_name(self, preset_id: str) -> str:
-        for preset in self.info.get("presets", []):
+        if "presets" not in self.info:  # not read yet
+            return self.config.preset_names.get(preset_id) or f"Preset {preset_id}"
+        for preset in self.info["presets"]:
             if preset.get("id") == preset_id:
                 return preset.get("name") or f"Preset {preset_id}"
         return f"Preset {preset_id}"
@@ -81,11 +89,14 @@ class OctavioDevice:
     def start(self) -> None:
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run())
+        if self._info_task is None or self._info_task.done():
+            self._info_task = asyncio.create_task(self._refresh_info())
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        for task in (self._task, self._info_task):
+            if task:
+                task.cancel()
+        self._task = self._info_task = None
         if self._session:
             await self._session.close()
             self._session = None
@@ -100,7 +111,7 @@ class OctavioDevice:
         delay = 2
         while True:
             try:
-                self.info = await self.request("GET", "/info")
+                self._set_info(await self.request("GET", "/info"))
                 session = self._ensure_session()
                 async with session.ws_connect(
                     self._base + "/events", headers=self._headers, heartbeat=30
@@ -120,6 +131,26 @@ class OctavioDevice:
                 self._on_change(self)
             await asyncio.sleep(delay)
             delay = min(delay * 2, RETRY_MAX)
+
+    async def _refresh_info(self) -> None:
+        while True:
+            await asyncio.sleep(INFO_REFRESH)
+            if not self.connected:
+                continue
+            try:
+                info = await self.request("GET", "/info")
+            except OctavioError as err:
+                _LOG.debug("%s: info: %s", self.config.name, err)
+                continue
+            if info != self.info:
+                self._set_info(info)
+                self._on_change(self)
+
+    def _set_info(self, info: dict[str, Any]) -> None:
+        changed = info != self.info
+        self.info = info
+        if changed and self._on_info:
+            self._on_info(self)
 
     def _ingest(self, msg: dict[str, Any]) -> None:
         if "state" in msg:
