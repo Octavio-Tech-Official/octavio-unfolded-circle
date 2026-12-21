@@ -68,7 +68,10 @@ class OctavioDevice:
 
     @property
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.config.token}"} if self.config.token else {}
+        headers = {"X-Octavio-Client": "unfolded-circle"}
+        if self.config.token:
+            headers["Authorization"] = f"Bearer {self.config.token}"
+        return headers
 
     def has_key(self, key: str) -> bool:
         return any(k.get("key") == key for k in self.info.get("keys", []))
