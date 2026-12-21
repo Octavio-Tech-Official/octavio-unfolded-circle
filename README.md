@@ -45,5 +45,9 @@ register the driver as an external driver at `ws://host.docker.internal:9090`.
 
 Build the Remote archive (Docker, aarch64): `./build.sh`.
 
-The IP control protocol is documented in `PROTOCOL.md`, shipped with the
-device service.
+The IP control protocol is documented in
+[PROTOCOL.md](https://github.com/Octavio-Tech-Official/octavio-pro-drivers/blob/main/PROTOCOL.md).
+
+## License
+
+MIT
