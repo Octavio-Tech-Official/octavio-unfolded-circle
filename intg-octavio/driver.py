@@ -10,7 +10,7 @@ from dataclasses import asdict
 from typing import Any
 
 import ucapi
-from ucapi import button, media_player, select, switch
+from ucapi import button, media_player, number, select, sensor, switch
 from ucapi.media_player import Attributes as MA
 from ucapi.media_player import Commands as MC
 from ucapi.media_player import Features as MF
@@ -73,6 +73,41 @@ SOURCE_LABELS = {
     "aux2": {"en": "RCA 2"},
     "usbc": {"en": "USB-C"},
     STREAM: {"en": "Streaming"},
+}
+NONE_LABELS = {
+    "de": "Keins",
+    "en": "None",
+    "es": "Ninguno",
+    "fr": "Aucun",
+    "it": "Nessuno",
+    "nl": "Geen",
+    "pl": "Brak",
+    "pt": "Nenhum",
+}
+PRESET_NONE = "none"
+# Preset at power-up and per input (Bridge): "none" or a preset.
+PRESET_SETTINGS = {
+    "boot_preset": {"en": "Preset at startup", "fr": "Preset au démarrage"},
+    "auto_preset_spdif": {"en": "Preset for Optical", "fr": "Preset pour Optique"},
+    "auto_preset_aux1": {"en": "Preset for RCA 1", "fr": "Preset pour RCA 1"},
+    "auto_preset_aux2": {"en": "Preset for RCA 2", "fr": "Preset pour RCA 2"},
+    "auto_preset_usbc": {"en": "Preset for USB-C", "fr": "Preset pour USB-C"},
+    "auto_preset_stream": {"en": "Preset for Streaming", "fr": "Preset pour Streaming"},
+}
+SPATIAL_ALGORITHM = "spatial_algorithm"
+ALGORITHMS = {"ircam": "StereoToSpatial by IRCAM", "thx": "THX Spatial Audio"}
+VOLUME_NUMBERS = {
+    "max_volume": {"en": "Maximum volume", "fr": "Volume maximum"},
+    "power_on_volume": {"en": "Volume on startup", "fr": "Volume au démarrage"},
+}
+KEEP_VOLUME = "power_on_volume_last"
+DEFAULT_POWER_ON_VOLUME = 30
+INPUT_FORMAT = "input_format"
+INPUT_FORMATS = {
+    "none": {"en": "No signal", "fr": "Aucun signal"},
+    "pcm": {"en": "PCM"},
+    "ac3": {"en": "AC-3 multichannel", "fr": "AC-3 multicanal"},
+    "ac3_stereo": {"en": "AC-3 stereo", "fr": "AC-3 stéréo"},
 }
 # Free commands for the remote's physical buttons (media player "simple commands").
 SIMPLE_COMMANDS = {
@@ -193,6 +228,58 @@ def preset_select_attributes(dev: OctavioDevice) -> dict[str, Any]:
     }
 
 
+def setting_options(dev: OctavioDevice, key: str) -> dict[str, str]:
+    """Option label -> value written, for the preset settings and the spatial algorithm."""
+    if key == SPATIAL_ALGORITHM:
+        return {label: value for value, label in ALGORITHMS.items()}
+    options = {_tr(NONE_LABELS): PRESET_NONE}
+    options.update({dev.preset_name(p): p for p in PRESET_IDS})
+    return options
+
+
+def setting_select_attributes(dev: OctavioDevice, key: str) -> dict[str, Any]:
+    options = setting_options(dev, key)
+    labels = {value: label for label, value in options.items()}
+    available = dev.connected and (
+        key != SPATIAL_ALGORITHM or dev.state.get("thx_available") == "yes"
+    )
+    return {
+        select.Attributes.STATE: select.States.ON if available else select.States.UNAVAILABLE,
+        select.Attributes.OPTIONS: list(options),
+        select.Attributes.CURRENT_OPTION: labels.get(dev.state.get(key), ""),
+    }
+
+
+def number_attributes(dev: OctavioDevice, key: str) -> dict[str, Any]:
+    if not dev.connected:
+        return {number.Attributes.STATE: number.States.UNAVAILABLE}
+    value = dev.state.get(key)
+    # power_on_volume also reads "last" or "limit": no fixed value then.
+    return {
+        number.Attributes.STATE: number.States.ON,
+        number.Attributes.VALUE: value if isinstance(value, int) else None,
+    }
+
+
+def keep_volume_attributes(dev: OctavioDevice) -> dict[str, Any]:
+    value = dev.state.get("power_on_volume")
+    if not dev.connected or value is None:
+        return {switch.Attributes.STATE: switch.States.UNAVAILABLE}
+    return {switch.Attributes.STATE: switch.States.ON if value == "last" else switch.States.OFF}
+
+
+def input_format_attributes(dev: OctavioDevice) -> dict[str, Any]:
+    if not dev.connected:
+        return {sensor.Attributes.STATE: sensor.States.UNAVAILABLE}
+    value = dev.state.get(INPUT_FORMAT)
+    if value not in INPUT_FORMATS:
+        return {sensor.Attributes.STATE: sensor.States.UNKNOWN, sensor.Attributes.VALUE: ""}
+    return {
+        sensor.Attributes.STATE: sensor.States.ON,
+        sensor.Attributes.VALUE: _tr(INPUT_FORMATS[value]),
+    }
+
+
 def entity_attributes(dev: OctavioDevice, entity_id: str) -> dict[str, Any] | None:
     kind = entity_id.split(".", 1)[1]
     if kind == "player":
@@ -201,6 +288,14 @@ def entity_attributes(dev: OctavioDevice, entity_id: str) -> dict[str, Any] | No
         return preset_select_attributes(dev)
     if kind in SWITCHES:
         return switch_attributes(dev, kind)
+    if kind in PRESET_SETTINGS or kind == SPATIAL_ALGORITHM:
+        return setting_select_attributes(dev, kind)
+    if kind in VOLUME_NUMBERS:
+        return number_attributes(dev, kind)
+    if kind == KEEP_VOLUME:
+        return keep_volume_attributes(dev)
+    if kind == INPUT_FORMAT:
+        return input_format_attributes(dev)
     if kind.startswith("preset_"):
         state = button.States.AVAILABLE if dev.connected else button.States.UNAVAILABLE
         return {button.Attributes.STATE: state}
@@ -224,6 +319,7 @@ def build_entities(dev: OctavioDevice) -> list[ucapi.Entity]:
             cmd_handler=player_command,
         )
     )
+    entities += setting_entities(dev)
     if cfg.model != "bridge":
         return entities
     for key, label in SWITCHES.items():
@@ -248,6 +344,71 @@ def build_entities(dev: OctavioDevice) -> list[ucapi.Entity]:
     return entities
 
 
+def setting_entities(dev: OctavioDevice) -> list[ucapi.Entity]:
+    """Settings offered only when the device service has their key (API 1.1+, 1.3)."""
+    cfg = dev.config
+    entities: list[ucapi.Entity] = []
+    for key, label in VOLUME_NUMBERS.items():
+        if dev.has_key(key):
+            entities.append(
+                number.Number(
+                    f"{cfg.identifier}.{key}",
+                    _named(cfg, label),
+                    [number.Features.VALUE],
+                    number_attributes(dev, key),
+                    options={
+                        number.Options.MIN: 0,
+                        number.Options.MAX: 100,
+                        number.Options.STEP: 1,
+                        number.Options.DISPLAY_MODE: number.DisplayMode.SLIDER,
+                    },
+                    cmd_handler=number_command,
+                )
+            )
+    if dev.has_key("power_on_volume"):
+        entities.append(
+            switch.Switch(
+                f"{cfg.identifier}.{KEEP_VOLUME}",
+                _named(cfg, {"en": "Keep previous volume", "fr": "Conserver le volume précédent"}),
+                [switch.Features.ON_OFF, switch.Features.TOGGLE],
+                keep_volume_attributes(dev),
+                cmd_handler=keep_volume_command,
+            )
+        )
+    if dev.has_key(INPUT_FORMAT):
+        entities.append(
+            sensor.Sensor(
+                f"{cfg.identifier}.{INPUT_FORMAT}",
+                _named(cfg, {"en": "Optical input format", "fr": "Format de l'entrée optique"}),
+                [],
+                input_format_attributes(dev),
+                device_class=sensor.DeviceClasses.CUSTOM,
+            )
+        )
+    selects = {key: label for key, label in PRESET_SETTINGS.items() if dev.has_key(key)}
+    if dev.has_key(SPATIAL_ALGORITHM) and cfg.thx_seen:
+        selects[SPATIAL_ALGORITHM] = {"en": "Spatial algorithm", "fr": "Algorithme spatial"}
+    for key, label in selects.items():
+        entities.append(
+            select.Select(
+                f"{cfg.identifier}.{key}",
+                _named(cfg, label),
+                setting_select_attributes(dev, key),
+                cmd_handler=setting_select_command,
+            )
+        )
+    return entities
+
+
+def offer_entities(dev: OctavioDevice) -> None:
+    """Make newly supported entities available to the Remote."""
+    if devices.get(dev.config.identifier) is not dev:
+        return
+    for entity in build_entities(dev):
+        if not api.available_entities.contains(entity.id):
+            api.available_entities.add(entity, notify=True)
+
+
 def preset_button(dev: OctavioDevice, preset: str) -> button.Button:
     return button.Button(
         f"{dev.config.identifier}.preset_{preset}",
@@ -257,16 +418,21 @@ def preset_button(dev: OctavioDevice, preset: str) -> button.Button:
 
 
 def on_device_info(dev: OctavioDevice) -> None:
-    """Info read again from the device: rename the preset buttons if names changed."""
+    """Info read again: keep keys and preset names, offer new entities, rename buttons."""
     cfg = dev.config
-    if not dev.has_key("preset"):
+    keys = [k.get("key") for k in dev.info.get("keys", [])]
+    names = cfg.preset_names
+    if dev.has_key("preset"):
+        names = {p: dev.preset_name(p) for p in PRESET_IDS}
+    if keys == cfg.keys and names == cfg.preset_names:
         return
-    names = {p: dev.preset_name(p) for p in PRESET_IDS}
-    if names == cfg.preset_names:
-        return
-    cfg.preset_names = names
+    renamed = names != cfg.preset_names
+    cfg.keys, cfg.preset_names = keys, names
     if devices.get(cfg.identifier) is dev:
         save_configs()
+    offer_entities(dev)
+    if not renamed:
+        return
     for preset in PRESET_IDS:
         entity = preset_button(dev, preset)
         if api.available_entities.contains(entity.id):
@@ -275,6 +441,11 @@ def on_device_info(dev: OctavioDevice) -> None:
 
 
 def on_device_change(dev: OctavioDevice) -> None:
+    if dev.state.get("thx_available") == "yes" and not dev.config.thx_seen:
+        dev.config.thx_seen = True
+        if devices.get(dev.config.identifier) is dev:
+            save_configs()
+        offer_entities(dev)
     for entity in api.configured_entities.get_all():
         entity_id = entity.get("entity_id", "")
         if entity_id.split(".", 1)[0] != dev.config.identifier:
@@ -386,6 +557,82 @@ async def select_command(
     return await _send(dev, "preset", PRESET_IDS[target])
 
 
+def _step_option(options: list[str], current: Any, cmd_id: str) -> str | None:
+    index = options.index(current) if current in options else -1
+    target = {
+        select.Commands.SELECT_FIRST: 0,
+        select.Commands.SELECT_LAST: len(options) - 1,
+        select.Commands.SELECT_NEXT: (index + 1) % len(options),
+        select.Commands.SELECT_PREVIOUS: (index - 1) % len(options),
+    }.get(cmd_id)
+    return None if target is None else options[target]
+
+
+async def setting_select_command(
+    entity: ucapi.Entity, cmd_id: str, params: dict[str, Any] | None, websocket: Any = None
+) -> ucapi.StatusCodes:
+    dev = _device_of(entity)
+    if dev is None:
+        return ucapi.StatusCodes.NOT_FOUND
+    key = entity.id.split(".", 1)[1]
+    options = setting_options(dev, key)
+    if cmd_id == select.Commands.SELECT_OPTION:
+        option = (params or {}).get("option")
+    else:
+        current = setting_select_attributes(dev, key)[select.Attributes.CURRENT_OPTION]
+        option = _step_option(list(options), current, cmd_id)
+        if option is None:
+            return ucapi.StatusCodes.NOT_IMPLEMENTED
+    if option not in options:
+        return ucapi.StatusCodes.BAD_REQUEST
+    return await _send(dev, key, options[option])
+
+
+async def number_command(
+    entity: ucapi.Entity, cmd_id: str, params: dict[str, Any] | None, websocket: Any = None
+) -> ucapi.StatusCodes:
+    dev = _device_of(entity)
+    if dev is None:
+        return ucapi.StatusCodes.NOT_FOUND
+    key = entity.id.split(".", 1)[1]
+    params = params or {}
+    current = dev.state.get(key)
+    try:
+        if cmd_id == number.Commands.SET_VALUE:
+            value = float(params["value"])
+        elif cmd_id in (number.Commands.INCREMENT, number.Commands.DECREMENT):
+            if not isinstance(current, int):  # power_on_volume "last" or "limit"
+                return ucapi.StatusCodes.BAD_REQUEST
+            step = float(params.get("step") or 1)
+            value = current + step if cmd_id == number.Commands.INCREMENT else current - step
+        else:
+            return ucapi.StatusCodes.NOT_IMPLEMENTED
+    except (KeyError, TypeError, ValueError):
+        return ucapi.StatusCodes.BAD_REQUEST
+    return await _send(dev, key, min(100, max(0, round(value))))
+
+
+async def keep_volume_command(
+    entity: ucapi.Entity, cmd_id: str, params: dict[str, Any] | None, websocket: Any = None
+) -> ucapi.StatusCodes:
+    """On: wake up at the volume used before standby; off: at the current volume."""
+    dev = _device_of(entity)
+    if dev is None:
+        return ucapi.StatusCodes.NOT_FOUND
+    if cmd_id == switch.Commands.TOGGLE:
+        on = dev.state.get("power_on_volume") != "last"
+    elif cmd_id in (switch.Commands.ON, switch.Commands.OFF):
+        on = cmd_id == switch.Commands.ON
+    else:
+        return ucapi.StatusCodes.NOT_IMPLEMENTED
+    if on:
+        return await _send(dev, "power_on_volume", "last")
+    volume = dev.state.get("volume")
+    return await _send(
+        dev, "power_on_volume", volume if isinstance(volume, int) else DEFAULT_POWER_ON_VOLUME
+    )
+
+
 async def button_command(
     entity: ucapi.Entity, cmd_id: str, params: dict[str, Any] | None, websocket: Any = None
 ) -> ucapi.StatusCodes:
@@ -405,6 +652,7 @@ def add_device(cfg: DeviceConfig, info: dict[str, Any] | None = None) -> Octavio
     dev = OctavioDevice(cfg, on_device_change, on_device_info)
     if info:
         dev.info = info  # preset names for the button labels
+        cfg.keys = [k.get("key") for k in info.get("keys", [])]
         if dev.has_key("preset"):
             cfg.preset_names = {p: dev.preset_name(p) for p in PRESET_IDS}
     devices[cfg.identifier] = dev

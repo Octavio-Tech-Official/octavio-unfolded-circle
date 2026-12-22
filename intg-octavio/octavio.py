@@ -41,6 +41,9 @@ class DeviceConfig:
     model: str = "bridge"
     # Last preset names read, so the buttons keep them across driver restarts.
     preset_names: dict[str, str] = field(default_factory=dict)
+    # Last keys read and THX seen available: entities offered before the device answers.
+    keys: list[str] = field(default_factory=list)
+    thx_seen: bool = False
 
 
 class OctavioDevice:
@@ -74,6 +77,8 @@ class OctavioDevice:
         return headers
 
     def has_key(self, key: str) -> bool:
+        if "keys" not in self.info:  # not read yet
+            return key in self.config.keys
         return any(k.get("key") == key for k in self.info.get("keys", []))
 
     def preset_name(self, preset_id: str) -> str:
